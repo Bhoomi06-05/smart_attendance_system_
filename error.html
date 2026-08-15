@@ -1,40 +1,11 @@
-{% extends "base.html" %}
-{% block title %}Error {{ code }} – Intelligent Attendance System{% endblock %}
-{% block content %}
-<nav class="navbar">
-    <div class="nav-brand">
-        <svg class="brand-icon" viewBox="0 0 80 80" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <defs>
-                <linearGradient id="logoBlueErr" x1="0" y1="0" x2="80" y2="80">
-                    <stop offset="0%" stop-color="#3b82f6"/>
-                    <stop offset="100%" stop-color="#1e3a8a"/>
-                </linearGradient>
-            </defs>
-            <circle cx="38" cy="38" r="34" fill="none" stroke="url(#logoBlueErr)" stroke-width="5"/>
-            <path d="M20 14 H14 V20" fill="none" stroke="#fbbf24" stroke-width="3" stroke-linecap="round"/>
-            <path d="M56 14 H62 V20" fill="none" stroke="#fbbf24" stroke-width="3" stroke-linecap="round"/>
-            <path d="M20 56 H14 V50" fill="none" stroke="#fbbf24" stroke-width="3" stroke-linecap="round"/>
-            <circle cx="38" cy="30" r="9" fill="url(#logoBlueErr)"/>
-            <path d="M21 54 q17 -17 34 0 z" fill="url(#logoBlueErr)"/>
-            <circle cx="62" cy="56" r="15" fill="url(#logoBlueErr)"/>
-            <path d="M55 56 L61 62 L70 51" fill="none" stroke="white" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
-        <span>INTELLIGENT ATTENDANCE SYSTEM</span>
-    </div>
-    <ul class="nav-links">
-        <li><a href="{{ url_for('index') }}">Home</a></li>
-        <li><a href="{{ url_for('dashboard') }}">Dashboard</a></li>
-    </ul>
-</nav>
-
-<section class="login-section">
-    <div class="login-box" style="text-align:center">
-        <h1 style="font-size:56px;color:#f59e0b;margin-bottom:8px">{{ code }}</h1>
-        <h2 style="margin-bottom:12px">Oops! Something went wrong</h2>
-        <p class="subtitle" style="margin-bottom:24px">{{ message }}</p>
-        <a href="{{ url_for('dashboard') if session.user_id else url_for('index') }}" class="btn-hero" style="display:inline-block">
-            Return Home
-        </a>
-    </div>
-</section>
-{% endblock %}
+@app.errorhandler(404)
+def page_not_found(e):
+    return render_template('error.html', code=404, message='Page not found.'), 404
+@app.errorhandler(403)
+def forbidden(e):
+    return render_template('error.html', code=403, message='Access denied.'), 403
+@app.errorhandler(500)
+def internal_error(e):
+    return render_template('error.html', code=500, message='Internal server error. Please try again.'), 500
+if __name__ == '__main__':
+    app.run(debug=True, threaded=True)
