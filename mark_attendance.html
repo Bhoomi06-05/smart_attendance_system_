@@ -1,0 +1,127 @@
+{% extends "base.html" %}
+{% block title %}Mark Attendance – Intelligent Attendance System{% endblock %}
+{% block content %}
+{% include '_navbar.html' %}
+
+<section class="page-section">
+    <div class="page-header">
+        <h1>Mark Attendance</h1>
+        {% if selected_course %}
+        <a href="{{ url_for('mark_attendance_page') }}" class="btn-outline">← Change Course</a>
+        {% endif %}
+    </div>
+
+    {% if not selected_course_id %}
+    <!-- Step 1: Select Course -->
+    <div class="face-reg-layout" style="grid-template-columns:1fr">
+        <div class="dashboard-card">
+            <h3>Step 1 — Select Course</h3>
+            <p class="hint">Choose the course for which you want to mark attendance today.</p>
+
+            {% if courses %}
+            <form method="GET" action="{{ url_for('mark_attendance_page') }}" style="margin-top:16px">
+                <div class="form-group">
+                    <label for="courseSelect">Select Course</label>
+                    <select id="courseSelect" name="course_id" class="filter-search" style="width:100%;margin-top:8px" required>
+                        <option value="">— Select Course —</option>
+                        {% for course in courses %}
+                        <option value="{{ course.id }}">
+                            {{ course.course_name }} ({{ course.course_code }})
+                        </option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <button type="submit" class="btn-primary" style="margin-top:12px">
+                    Start Attendance →
+                </button>
+            </form>
+            {% else %}
+            <div class="empty-state">
+                <p>No courses assigned to you.</p>
+                <a href="{{ url_for('courses') }}" class="btn-outline">View Courses</a>
+            </div>
+            {% endif %}
+        </div>
+    </div>
+
+    {% else %}
+    <!-- Step 2: Camera & Recognition -->
+    <div class="attendance-layout">
+        <!-- Course Info -->
+        <div class="dashboard-card attendance-info-card">
+            <h3>Session Details</h3>
+            <table class="info-table">
+                <tr><td class="info-label">Course</td><td><strong>{{ selected_course.course_name }}</strong></td></tr>
+                <tr><td class="info-label">Code</td><td>{{ selected_course.course_code }}</td></tr>
+                <tr><td class="info-label">Date</td><td id="liveDate">—</td></tr>
+                <tr><td class="info-label">Time</td><td id="liveTime">—</td></tr>
+            </table>
+
+            <div style="margin-top:20px">
+                <h4 style="color:#64748b;font-size:13px;margin-bottom:10px">MARKED TODAY</h4>
+                <div id="markedList" class="marked-list">
+                    <p class="hint" id="noMarkedHint">No one marked yet</p>
+                </div>
+            </div>
+
+            <div style="margin-top:20px">
+                <a href="{{ url_for('attendance_report', course_id=selected_course_id) }}" class="btn-outline btn-full">
+                    View Report
+                </a>
+            </div>
+        </div>
+
+        <!-- Camera Feed -->
+        <div class="dashboard-card">
+            <h3>Live Camera — Face Recognition</h3>
+            <p class="hint">Camera will recognize registered students automatically. Unrecognized or wrong-course faces are ignored.</p>
+
+            <div class="camera-container" id="cameraBox">
+                <img id="attendanceFeed"
+                     src="/video-feed/attendance/{{ selected_course_id }}"
+                     alt="Attendance Camera Feed"
+                     class="camera-feed">
+            </div>
+
+            <div id="lastAction" class="action-toast" style="display:none"></div>
+
+            <div style="margin-top:16px;text-align:center">
+                <button onclick="stopCamera()" class="btn-danger" id="stopBtn">■ Stop Camera</button>
+            </div>
+        </div>
+    </div>
+    {% endif %}
+</section>
+
+<script>
+// Live clock
+function updateClock() {
+    const now = new Date();
+    const d = document.getElementById('liveDate');
+    const t = document.getElementById('liveTime');
+    if (d) d.textContent = now.toLocaleDateString('en-IN', {day:'2-digit', month:'short', year:'numeric'});
+    if (t) t.textContent = now.toLocaleTimeString('en-IN');
+}
+setInterval(updateClock, 1000);
+updateClock();
+
+function stopCamera() {
+    const feed = document.getElementById('attendanceFeed');
+    if (feed) {
+        feed.src = '';
+        document.getElementById('stopBtn').textContent = 'Camera stopped';
+        document.getElementById('stopBtn').disabled = true;
+    }
+}
+
+// Poll attendance records periodically to update marked list
+{% if selected_course_id %}
+function refreshMarked() {
+    fetch('/attendance-report?course_id={{ selected_course_id }}&start_date={{ "" }}&end_date={{ "" }}&export=no',
+        { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+    .then(() => {})
+    .catch(() => {});
+}
+{% endif %}
+</script>
+{% endblock %}
