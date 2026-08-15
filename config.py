@@ -16,7 +16,7 @@ DB_NAME = os.environ.get('DB_NAME', 'smart_attendance')
 FACE_MODELS_DIR = os.path.join(BASE_DIR, 'static', 'face_models')
 HAAR_CASCADE_PATH = os.path.join(BASE_DIR, 'static', 'haarcascade_frontalface_default.xml')
 
-# LBPH confidence threshold (lower = more similar; reject if above this)
+# LBPH confidence threshold (lower = closer match; reject if above 80)
 FACE_CONFIDENCE_THRESHOLD = 80
 
 # Number of face samples to capture per student
