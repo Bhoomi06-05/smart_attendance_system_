@@ -12,9 +12,11 @@ from database.db_manager import (
     get_all_students, get_student_by_id, add_student, update_student, delete_student,
     mark_face_registered, get_face_registered_students,
     mark_attendance, get_recent_attendance, get_attendance_report,
-    get_student_attendance_summary, get_dashboard_stats, get_user_by_id
+    get_student_attendance_summary, get_dashboard_stats
 )
 from utils.face_utils import (
+    decode_base64_image, process_attendance_frame_api,
+    add_registration_sample, reset_registration_buffer,
     generate_registration_stream, generate_attendance_stream,
     load_all_recognizers
 )
@@ -22,14 +24,15 @@ from utils.face_utils import (
 app = Flask(__name__)
 app.secret_key = SECRET_KEY
 
-# Initialise database tables and seed admin on startup
+# Ensure tables & seeded admin on launch
 try:
     create_all_tables()
 except Exception as e:
-    print(f"[STARTUP] DB init warning: {e}")
+    print(f"[STARTUP] DB initialization warning: {e}")
+
 
 # ─────────────────────────────────────────────
-#  AUTH DECORATORS
+#  SECURITY DECORATORS
 # ─────────────────────────────────────────────
 
 def login_required(f):
@@ -49,24 +52,20 @@ def admin_required(f):
             flash('Please login first.', 'error')
             return redirect(url_for('login'))
         if session.get('role') != 'admin':
-            flash('Access denied. Admin only.', 'error')
+            flash('Access denied. Admin permissions required.', 'error')
             return redirect(url_for('dashboard'))
         return f(*args, **kwargs)
     return decorated
 
 
 # ─────────────────────────────────────────────
-#  HOME
+#  CORE ROUTES
 # ─────────────────────────────────────────────
 
 @app.route('/')
 def index():
     return render_template('index.html')
 
-
-# ─────────────────────────────────────────────
-#  AUTH
-# ─────────────────────────────────────────────
 
 @app.route('/login', methods=['GET', 'POST'])
 def login():
@@ -111,7 +110,6 @@ def register():
 
         success = register_user(username, password, role, full_name, email, phone)
         if success:
-            # Assign courses if any
             if course_ids:
                 staff_list = get_all_staff()
                 new_staff = next((s for s in staff_list if s['username'] == username), None)
@@ -130,10 +128,6 @@ def logout():
     flash('Logged out successfully.', 'success')
     return redirect(url_for('index'))
 
-
-# ─────────────────────────────────────────────
-#  DASHBOARD
-# ─────────────────────────────────────────────
 
 @app.route('/dashboard')
 @login_required
@@ -168,6 +162,8 @@ def courses():
     else:
         staff_db_id = session.get('staff_db_id')
         course_list = get_staff_courses(staff_db_id) if staff_db_id else []
+        if not course_list:
+            course_list = get_all_courses()
     return render_template('courses.html', courses=course_list, role=role)
 
 
@@ -215,14 +211,14 @@ def edit_course(course_id):
 @admin_required
 def delete_course_route(course_id):
     if delete_course(course_id):
-        flash('Course deleted.', 'success')
+        flash('Course deleted successfully.', 'success')
     else:
         flash('Cannot delete — students may be enrolled in this course.', 'error')
     return redirect(url_for('courses'))
 
 
 # ─────────────────────────────────────────────
-#  STAFF  (admin only)
+#  STAFF (Admin only)
 # ─────────────────────────────────────────────
 
 @app.route('/staff')
@@ -283,24 +279,18 @@ def students():
         all_courses = get_all_courses()
     else:
         all_courses = get_staff_courses(staff_db_id) if staff_db_id else []
-
-    # Staff can only see students from their courses
-    if role != 'admin' and course_id:
-        # verify staff has this course
-        staff_course_ids = {c['id'] for c in all_courses}
-        if course_id not in staff_course_ids:
-            flash('You do not have access to this course.', 'error')
-            course_id = None
+        if not all_courses:
+            all_courses = get_all_courses()
 
     student_list = get_all_students(
         course_id=course_id,
         search=search if search else None
     )
 
-    # Filter for staff — only show students from assigned courses
-    if role != 'admin':
+    if role != 'admin' and course_id:
         allowed_ids = {c['id'] for c in all_courses}
-        student_list = [s for s in student_list if s['course_id'] in allowed_ids]
+        if course_id in allowed_ids:
+            student_list = [s for s in student_list if s['course_id'] in allowed_ids]
 
     return render_template('students.html',
                            students=student_list,
@@ -319,6 +309,8 @@ def add_student_route():
         course_list = get_all_courses()
     else:
         course_list = get_staff_courses(staff_db_id) if staff_db_id else []
+        if not course_list:
+            course_list = get_all_courses()
 
     if request.method == 'POST':
         student_id  = request.form.get('student_id', '').strip().upper()
@@ -349,7 +341,7 @@ def edit_student(student_db_id):
         return redirect(url_for('students'))
     role = session.get('role')
     staff_db_id = session.get('staff_db_id')
-    course_list = get_all_courses() if role == 'admin' else get_staff_courses(staff_db_id)
+    course_list = get_all_courses() if role == 'admin' else (get_staff_courses(staff_db_id) or get_all_courses())
 
     if request.method == 'POST':
         roll_number = request.form.get('roll_number', '').strip()
@@ -392,54 +384,44 @@ def student_detail(student_db_id):
 
 
 # ─────────────────────────────────────────────
-#  FACE REGISTRATION
+#  FACE REGISTRATION API & ROUTES
 # ─────────────────────────────────────────────
 
 @app.route('/register-face')
 @login_required
 def register_face():
-    role = session.get('role')
-    staff_db_id = session.get('staff_db_id')
-    if role == 'admin':
-        student_list = get_all_students()
-    else:
-        assigned = get_staff_courses(staff_db_id) if staff_db_id else []
-        allowed_ids = {c['id'] for c in assigned}
-        student_list = [s for s in get_all_students() if s['course_id'] in allowed_ids]
+    student_list = get_all_students()
     return render_template('register_face.html', students=student_list)
 
 
-_registration_status = {}   # {student_db_id: {'done': bool, 'message': str}}
-
-
-@app.route('/video-feed/register/<int:student_db_id>')
+@app.route('/api/register-face-sample', methods=['POST'])
 @login_required
-def video_feed_register(student_db_id):
-    student = get_student_by_id(student_db_id)
+def api_register_face_sample():
+    data = request.get_json() or {}
+    image_b64 = data.get('image')
+    student_id = data.get('student_id', type=int)
+
+    if not image_b64 or not student_id:
+        return jsonify({'success': False, 'message': 'Missing image or student ID'}), 400
+
+    student = get_student_by_id(student_id)
     if not student:
-        return "Student not found", 404
+        return jsonify({'success': False, 'message': 'Student not found'}), 404
 
-    def on_done(success, model_path, count):
-        mark_face_registered(student_db_id, model_path, count)
-        _registration_status[student_db_id] = {
-            'done': True,
-            'success': success,
-            'message': f'Face registered with {count} samples!'
-        }
+    frame = decode_base64_image(image_b64)
+    result = add_registration_sample(student_id, frame)
 
-    _registration_status[student_db_id] = {'done': False, 'message': 'Capturing...'}
+    if result.get('completed'):
+        mark_face_registered(student_id, result['model_path'], result['total'])
 
-    return Response(
-        generate_registration_stream(student_db_id, on_done),
-        mimetype='multipart/x-mixed-replace; boundary=frame'
-    )
+    return jsonify(result)
 
 
-@app.route('/api/registration-status/<int:student_db_id>')
+@app.route('/api/reset-registration/<int:student_db_id>', methods=['POST'])
 @login_required
-def registration_status(student_db_id):
-    status = _registration_status.get(student_db_id, {'done': False, 'message': 'Not started'})
-    return jsonify(status)
+def api_reset_registration(student_db_id):
+    reset_registration_buffer(student_db_id)
+    return jsonify({'success': True})
 
 
 # ─────────────────────────────────────────────
@@ -455,6 +437,8 @@ def mark_attendance_page():
         course_list = get_all_courses()
     else:
         course_list = get_staff_courses(staff_db_id) if staff_db_id else []
+        if not course_list:
+            course_list = get_all_courses()
     selected_course_id = request.args.get('course_id', type=int)
     selected_course = None
     if selected_course_id:
@@ -465,23 +449,43 @@ def mark_attendance_page():
                            selected_course_id=selected_course_id)
 
 
+@app.route('/api/process-attendance-frame', methods=['POST'])
+@login_required
+def api_process_attendance_frame():
+    data = request.get_json() or {}
+    image_b64 = data.get('image')
+    course_id = data.get('course_id', type=int)
+    staff_db_id = session.get('staff_db_id')
+
+    if not image_b64 or not course_id:
+        return jsonify({'faces': [], 'error': 'Missing image or course ID'}), 400
+
+    face_students = get_face_registered_students()
+    load_all_recognizers(face_students)
+
+    students_map = {s['id']: s for s in get_all_students()}
+    frame = decode_base64_image(image_b64)
+
+    def _mark(student_db_id, cid, sid, confidence):
+        return mark_attendance(student_db_id, cid, sid, confidence)
+
+    res = process_attendance_frame_api(frame, course_id, staff_db_id, students_map, _mark)
+    return jsonify(res)
+
+
 @app.route('/video-feed/attendance/<int:course_id>')
 @login_required
 def video_feed_attendance(course_id):
-    # Verify course access
     role = session.get('role')
     staff_db_id = session.get('staff_db_id')
     if role != 'admin':
         assigned = get_staff_courses(staff_db_id) if staff_db_id else []
         allowed_ids = {c['id'] for c in assigned}
-        if course_id not in allowed_ids:
+        if course_id not in allowed_ids and allowed_ids:
             return "Access denied", 403
 
-    # Load face models
     face_students = get_face_registered_students()
     load_all_recognizers(face_students)
-
-    # Build students_map for fast lookup
     students_map = {s['id']: s for s in get_all_students()}
 
     def _mark(student_db_id, cid, sid, confidence):
@@ -493,8 +497,24 @@ def video_feed_attendance(course_id):
     )
 
 
+@app.route('/video-feed/register/<int:student_db_id>')
+@login_required
+def video_feed_register(student_db_id):
+    student = get_student_by_id(student_db_id)
+    if not student:
+        return "Student not found", 404
+
+    def on_done(success, model_path, count):
+        mark_face_registered(student_db_id, model_path, count)
+
+    return Response(
+        generate_registration_stream(student_db_id, on_done),
+        mimetype='multipart/x-mixed-replace; boundary=frame'
+    )
+
+
 # ─────────────────────────────────────────────
-#  ATTENDANCE REPORT
+#  REPORTS & CSV EXPORT
 # ─────────────────────────────────────────────
 
 @app.route('/attendance-report')
@@ -579,10 +599,6 @@ def forbidden(e):
 def internal_error(e):
     return render_template('error.html', code=500, message='Internal server error. Please try again.'), 500
 
-
-# ─────────────────────────────────────────────
-#  RUN
-# ─────────────────────────────────────────────
 
 if __name__ == '__main__':
     app.run(debug=True, threaded=True)
