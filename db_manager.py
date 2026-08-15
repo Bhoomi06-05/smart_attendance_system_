@@ -4,11 +4,11 @@ from datetime import date, datetime
 
 
 # ─────────────────────────────────────────────
-#  TABLE CREATION
+#  TABLE CREATION & SCHEMA MIGRATION
 # ─────────────────────────────────────────────
 
 def create_all_tables():
-    """Create all required tables and seed the default admin account."""
+    """Create all required relational tables and seed default admin."""
     conn = get_db_connection()
     cur = conn.cursor()
 
@@ -23,7 +23,7 @@ def create_all_tables():
         )
     """)
 
-    # Ensure role column exists if users table was created previously with old schema
+    # Ensure role & created_at exist if table was created previously
     try:
         cur.execute("SHOW COLUMNS FROM users LIKE 'role'")
         if not cur.fetchone():
@@ -65,7 +65,7 @@ def create_all_tables():
         )
     """)
 
-    # 4. staff_courses  (many-to-many)
+    # 4. staff_courses (many-to-many)
     cur.execute("""
         CREATE TABLE IF NOT EXISTS staff_courses (
             id         INT AUTO_INCREMENT PRIMARY KEY,
@@ -105,13 +105,13 @@ def create_all_tables():
         )
     """)
 
-    # 7. attendance - check if old placeholder table exists
+    # 7. attendance - check for old schema
     try:
         cur.execute("SHOW COLUMNS FROM attendance LIKE 'student_id'")
         if not cur.fetchone():
             cur.execute("DROP TABLE IF EXISTS attendance")
             conn.commit()
-    except Exception as e:
+    except Exception:
         pass
 
     cur.execute("""
@@ -133,7 +133,7 @@ def create_all_tables():
 
     conn.commit()
 
-    # Seed default admin if not exists
+    # Seed default admin account
     cur.execute("SELECT id FROM users WHERE username = 'admin'")
     if not cur.fetchone():
         hashed = generate_password_hash('admin123')
@@ -154,7 +154,6 @@ def create_all_tables():
     conn.close()
 
 
-# Keep backward-compatible alias
 def create_table():
     create_all_tables()
 
@@ -164,7 +163,6 @@ def create_table():
 # ─────────────────────────────────────────────
 
 def register_user(username, password, role='staff', full_name='', email='', phone='', staff_id_code=''):
-    """Register a new user + staff record. Returns True on success."""
     conn = get_db_connection()
     cur = conn.cursor()
     try:
@@ -176,7 +174,6 @@ def register_user(username, password, role='staff', full_name='', email='', phon
         conn.commit()
         user_id = cur.lastrowid
 
-        # Auto-generate staff_id if not provided
         if not staff_id_code:
             staff_id_code = f"STF{user_id:04d}"
 
@@ -196,7 +193,6 @@ def register_user(username, password, role='staff', full_name='', email='', phon
 
 
 def verify_user(username, password):
-    """Verify credentials; returns user dict on success, None on failure."""
     conn = get_db_connection()
     cur = conn.cursor(dictionary=True)
     cur.execute(
@@ -208,9 +204,7 @@ def verify_user(username, password):
     user = cur.fetchone()
     cur.close()
     conn.close()
-    if user and check_password_hash(
-        _get_password_hash(username), password
-    ):
+    if user and check_password_hash(_get_password_hash(username), password):
         return user
     return None
 
@@ -225,22 +219,8 @@ def _get_password_hash(username):
     return row['password'] if row else ''
 
 
-def get_user_by_id(user_id):
-    conn = get_db_connection()
-    cur = conn.cursor(dictionary=True)
-    cur.execute(
-        "SELECT u.id, u.username, u.role, s.id AS staff_db_id, s.full_name, s.staff_id, s.email "
-        "FROM users u LEFT JOIN staff s ON s.user_id = u.id WHERE u.id = %s",
-        (user_id,)
-    )
-    row = cur.fetchone()
-    cur.close()
-    conn.close()
-    return row
-
-
 # ─────────────────────────────────────────────
-#  STAFF
+#  STAFF & COURSES CRUD
 # ─────────────────────────────────────────────
 
 def get_all_staff():
@@ -269,7 +249,6 @@ def get_staff_by_id(staff_db_id):
 
 
 def update_staff(staff_db_id, full_name, email, phone, course_ids):
-    """Update staff info and reassign courses."""
     conn = get_db_connection()
     cur = conn.cursor()
     try:
@@ -277,7 +256,6 @@ def update_staff(staff_db_id, full_name, email, phone, course_ids):
             "UPDATE staff SET full_name=%s, email=%s, phone=%s WHERE id=%s",
             (full_name, email, phone, staff_db_id)
         )
-        # Reassign courses
         cur.execute("DELETE FROM staff_courses WHERE staff_id = %s", (staff_db_id,))
         for cid in course_ids:
             cur.execute(
@@ -296,7 +274,6 @@ def update_staff(staff_db_id, full_name, email, phone, course_ids):
 
 
 def get_staff_courses(staff_db_id):
-    """Return list of course dicts assigned to a staff member."""
     conn = get_db_connection()
     cur = conn.cursor(dictionary=True)
     cur.execute(
@@ -331,10 +308,6 @@ def assign_courses_to_staff(staff_db_id, course_ids):
         cur.close()
         conn.close()
 
-
-# ─────────────────────────────────────────────
-#  COURSES
-# ─────────────────────────────────────────────
 
 def get_all_courses():
     conn = get_db_connection()
@@ -528,7 +501,6 @@ def mark_face_registered(student_db_id, model_path, sample_count):
 
 
 def get_face_registered_students():
-    """Return all students that have a trained face model."""
     conn = get_db_connection()
     cur = conn.cursor(dictionary=True)
     cur.execute(
@@ -547,10 +519,6 @@ def get_face_registered_students():
 # ─────────────────────────────────────────────
 
 def mark_attendance(student_db_id, course_id, staff_db_id, confidence=None):
-    """
-    Mark a student present for today.
-    Returns: 'marked' | 'duplicate' | 'error'
-    """
     today = date.today()
     now_time = datetime.now().strftime('%H:%M:%S')
     conn = get_db_connection()
@@ -573,20 +541,6 @@ def mark_attendance(student_db_id, course_id, staff_db_id, confidence=None):
     finally:
         cur.close()
         conn.close()
-
-
-def is_attendance_marked(student_db_id, course_id):
-    """Check if attendance already marked today."""
-    conn = get_db_connection()
-    cur = conn.cursor()
-    cur.execute(
-        "SELECT id FROM attendance WHERE student_id=%s AND course_id=%s AND attendance_date=CURDATE()",
-        (student_db_id, course_id)
-    )
-    row = cur.fetchone()
-    cur.close()
-    conn.close()
-    return row is not None
 
 
 def get_recent_attendance(limit=20):
@@ -640,7 +594,6 @@ def get_attendance_report(course_id=None, student_id=None, start_date=None, end_
 
 
 def get_student_attendance_summary(student_db_id):
-    """Return attendance stats for one student."""
     conn = get_db_connection()
     cur = conn.cursor(dictionary=True)
     cur.execute(
@@ -660,7 +613,7 @@ def get_student_attendance_summary(student_db_id):
 
 
 # ─────────────────────────────────────────────
-#  DASHBOARD STATS
+#  DASHBOARD METRICS
 # ─────────────────────────────────────────────
 
 def get_dashboard_stats():
@@ -687,7 +640,7 @@ def get_dashboard_stats():
     present_att = int(agg['present'] or 0)
     overall_pct = round((present_att / total_att * 100), 1) if total_att > 0 else 0
 
-    # Last 7 days trend - format date as string
+    # Trend formatted safely for JSON
     cur.execute("""
         SELECT attendance_date, COUNT(*) AS present_count
         FROM attendance
@@ -703,7 +656,7 @@ def get_dashboard_stats():
         for r in cur.fetchall()
     ]
 
-    # Course-wise attendance
+    # Course stats formatted safely for JSON
     cur.execute("""
         SELECT c.course_name,
                COUNT(a.id) AS total,
